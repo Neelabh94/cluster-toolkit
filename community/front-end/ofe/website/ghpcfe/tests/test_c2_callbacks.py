@@ -471,7 +471,7 @@ class C2CallbackRegistryDispatchTests(unittest.TestCase):
             self.assertNotIn(uuid.UUID(ackid), self.store)
         self.assertEqual(attempts, ["r", "r"])
 
-    def test_response_callback_command_lookup_nack_and_keyerror_propagation(
+    def test_response_callback_command_lookup_nack_and_handler_exception(
         self,
     ):
         # Unknown and missing commands are discarded and acked.
@@ -500,7 +500,8 @@ class C2CallbackRegistryDispatchTests(unittest.TestCase):
             self.assertTrue(nack_msg.nacked)
             self.assertFalse(nack_msg.acked)
 
-        # Handler KeyError propagates rather than being masked as unknown command.
+        # Handler exceptions (including KeyError) nack for redelivery without
+        # acking as unknown command or closing the streaming pull future.
         def buggy_handler(_payload, source_id=None):
             raise KeyError("inner_key")
 
@@ -511,11 +512,11 @@ class C2CallbackRegistryDispatchTests(unittest.TestCase):
             msg = _FakePubSubMessage(
                 {"cluster_id": 1}, {"command": "CUSTOM_CMD", "source": "cluster_1"}
             )
-            with self.assertRaises(KeyError):
-                self.c2._c2_response_callback(  # pylint: disable=protected-access
-                    msg, expected_source="cluster_1"
-                )
+            self.c2._c2_response_callback(  # pylint: disable=protected-access
+                msg, expected_source="cluster_1"
+            )
             self.assertFalse(msg.acked)
+            self.assertTrue(msg.nacked)
 
     def test_dispatch_handles_missing_invalid_unknown_and_legacy_entries(self):
         with mock.patch.dict(sys.modules, self.stubs):
@@ -880,15 +881,15 @@ class C2BuiltinHandlersTests(unittest.TestCase):
             self.cb_mod.cluster_sync({"status": "e"}, {"cluster_id": 4})
             self.assertEqual(rows[0]["status"], "e")
 
-            # Explicit null status defaults cleanly to "r"
-            self.cb_mod.cluster_sync({"status": None}, {"cluster_id": 4})
-            self.assertEqual(rows[0]["status"], "r")
-
-            # Invalid non-choice status (including unhashable list) ignored
-            for bad_status in ("invalid", ["r"]):
+            # Invalid non-choice status (including empty string and unhashable list) ignored
+            for bad_status in ("", "invalid", ["r"]):
                 self.cb_mod.cluster_sync(
                     {"status": bad_status}, {"cluster_id": 4}
                 )
+            self.assertEqual(rows[0]["status"], "e")
+
+            # Explicit null status defaults cleanly to "r"
+            self.cb_mod.cluster_sync({"status": None}, {"cluster_id": 4})
             self.assertEqual(rows[0]["status"], "r")
 
             # Missing cluster logs warning and does not raise
@@ -1008,10 +1009,10 @@ class C2BuiltinHandlersTests(unittest.TestCase):
             self.assertEqual(rows[0]["job_cost"], Decimal("3.600"))
 
             # Non-numeric, bool, negative, NaN, and overflowing runtimes sanitize cleanly.
-            for bad_rt, bad_rv, bad_unit in (
-                ("bad", float("nan"), 123),
-                (True, True, None),
-                (-50, float("inf"), "s"),
+            for bad_rt, bad_rv, bad_unit, expected_unit in (
+                ("bad", float("nan"), 123, ""),
+                (True, True, None, ""),
+                (-50, float("inf"), "s", "s"),
             ):
                 self.cb_mod.job_run(
                     {
@@ -1026,8 +1027,8 @@ class C2BuiltinHandlersTests(unittest.TestCase):
                 self.assertEqual(rows[0]["status"], "e")
                 self.assertEqual(rows[0]["runtime"], 0.0)
                 self.assertIsNone(rows[0]["result_value"])
+                self.assertEqual(rows[0]["result_unit"], expected_unit)
                 self.assertEqual(rows[0]["job_cost"], Decimal(0))
-            self.assertEqual(rows[0]["result_unit"], "s")
 
             # Overflowing cost (> DecimalField(12, 3)) and None node_price fall back to Decimal(0).
             self.cb_mod.job_run(

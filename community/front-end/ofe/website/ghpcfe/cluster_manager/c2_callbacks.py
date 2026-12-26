@@ -62,19 +62,31 @@ def _coerce_slurm_job_id(value):
     return parsed if 1 <= parsed <= _MAX_SLURM_JOB_ID else None
 
 
-def _validate_app_install(message, data):
-    app_id = data.get("app_id")
-    incoming_app_id = message.get("app_id")
-    if (
-        not _is_valid_id(app_id)
-        or not _is_valid_id(incoming_app_id)
-        or incoming_app_id != app_id
-    ):
+def _validate_entity_id(message, data, key, label):
+    expected_id = data.get(key)
+    if not _is_valid_id(expected_id):
         logger.error(
-            "Application ID mismatch versus callback: expected %s, received %s",
-            app_id,
-            incoming_app_id,
+            "%s callback has invalid stored %s %r. Ignoring",
+            label,
+            key,
+            expected_id,
         )
+        return None
+    incoming_id = message.get(key)
+    if not _is_valid_id(incoming_id) or incoming_id != expected_id:
+        logger.error(
+            "%s ID mismatch versus callback: expected %r, received %r",
+            label,
+            expected_id,
+            incoming_id,
+        )
+        return None
+    return expected_id
+
+
+def _validate_app_install(message, data):
+    app_id = _validate_entity_id(message, data, "app_id", "Application")
+    if app_id is None:
         return None, None
     if "log_message" in message:
         logger.info("Install log message: %s", message["log_message"])
@@ -181,18 +193,8 @@ def job_run(message, data):
     """Handle RUN_JOB response messages."""
     from ..models import Job
 
-    job_id = data.get("job_id")
-    incoming_job_id = message.get("job_id")
-    if (
-        not _is_valid_id(job_id)
-        or not _is_valid_id(incoming_job_id)
-        or incoming_job_id != job_id
-    ):
-        logger.error(
-            "Job ID mismatch versus callback: expected %s, received %s",
-            job_id,
-            incoming_job_id,
-        )
+    job_id = _validate_entity_id(message, data, "job_id", "Job")
+    if job_id is None:
         return
 
     new_status = message.get("status")

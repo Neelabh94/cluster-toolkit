@@ -266,7 +266,17 @@ def _c2_response_callback(message, expected_source=None):
             message.ack()
             return
     authenticated_source = expected_source or source
-    if callback(payload, source_id=authenticated_source):
+    try:
+        handled = callback(payload, source_id=authenticated_source)
+    except Exception:  # pylint: disable=broad-except
+        logger.exception(
+            "Error running C2 %s callback from %s; nacking for redelivery",
+            cmd,
+            authenticated_source,
+        )
+        message.nack()
+        return
+    if handled:
         message.ack()
     else:
         message.nack()

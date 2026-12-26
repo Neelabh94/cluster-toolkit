@@ -28,10 +28,11 @@ else
 fi
 export SLURM_RESUME_FILE
 
-# Block until the detached child calls setsid() and redirects stdout to
-# /dev/null (closing the command-substitution pipe), so slurmscriptd cannot
-# terminate it via killpg() when this wrapper exits. resume.py writes to
-# resume.log.
-_=$(setsid -f bash -c 'exec >/dev/null -- "$@"' _ "${PYTHON_SCRIPT}" "$@" </dev/null 2>/dev/null)
+# Block until the detached child calls setsid() and redirects stderr then
+# stdout to /dev/null (closing the command-substitution pipe), so pre-exec
+# launch errors reach slurmscriptd while callers never block on open pipes and
+# slurmscriptd cannot terminate the child via killpg() on exit. resume.py
+# writes to resume.log.
+_=$(setsid -f bash -c 'exec 2>/dev/null >/dev/null -- "$@"' _ "${PYTHON_SCRIPT}" "$@" </dev/null)
 
 exit 0

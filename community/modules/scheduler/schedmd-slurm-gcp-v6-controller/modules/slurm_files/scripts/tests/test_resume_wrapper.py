@@ -57,6 +57,9 @@ def _setup_stub(
             import time
             from pathlib import Path
 
+            sys.stderr.write("detached stderr should be discarded\\n")
+            sys.stderr.flush()
+
             ready = Path({str(ready)!r})
             if {wait_for_ready!r}:
                 deadline = time.monotonic() + 15.0
@@ -141,10 +144,12 @@ def test_resume_file_readable_after_unlink_and_pipe_returns_immediately(tmp_path
 
     env = dict(os.environ, SLURM_RESUME_FILE=str(resume_file))
     try:
-        wrapper_pid, rc, _, stderr = _run_wrapper(
+        wrapper_pid, rc, stdout, stderr = _run_wrapper(
             ["bash", str(wrapper), "node 0", "node 1"], env
         )
         assert rc == 0, stderr
+        assert stdout == ""
+        assert stderr == ""
 
         # Simulate slurmctld removing the original path right after wrapper exit.
         resume_file.unlink()
@@ -216,8 +221,32 @@ def test_resume_wrapper_fails_when_setsid_missing(tmp_path):
         if k not in ("PATH", "SLURM_RESUME_FILE", "BASH_ENV")
     }
     env["PATH"] = str(min_bin)
-    _, rc, _, _ = _run_wrapper([bash_bin, str(wrapper), "node-0"], env)
+    _, rc, _, stderr = _run_wrapper([bash_bin, str(wrapper), "node-0"], env)
     assert rc == 127
+    assert "setsid" in stderr
+    assert not out.exists()
+
+
+def test_resume_wrapper_surfaces_setsid_stderr_when_bash_missing_in_path(tmp_path):
+    dirname_bin = shutil.which("dirname")
+    bash_bin = shutil.which("bash")
+    setsid_bin = shutil.which("setsid")
+    if dirname_bin is None or bash_bin is None or setsid_bin is None:
+        pytest.skip("dirname, bash, or setsid unavailable")
+    min_bin = tmp_path / "bin"
+    min_bin.mkdir()
+    (min_bin / "dirname").symlink_to(dirname_bin)
+    (min_bin / "setsid").symlink_to(setsid_bin)
+
+    wrapper, _, out = _setup_stub(tmp_path, wait_for_ready=False)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("PATH", "SLURM_RESUME_FILE", "BASH_ENV")
+    }
+    env["PATH"] = str(min_bin)
+    _, _, _, stderr = _run_wrapper([bash_bin, str(wrapper), "node-0"], env)
+    assert "bash" in stderr
     assert not out.exists()
 
 
